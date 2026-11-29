@@ -42,7 +42,6 @@ class OmsSettings(RopSettings):
     rop_load_mod: str
     rop_delta_days: int
     rop_init_date: date
-    rop_replay_speed: int
     rop_seed: int
     rop_timezone: str
 
@@ -55,3 +54,4 @@ class DatabaseSettings(RopSettings):
     rop_postgres_db: str
     rop_postgres_port: int
     rop_postgres_driver: str
+    rop_postgres_host: str

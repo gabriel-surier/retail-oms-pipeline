@@ -35,7 +35,7 @@ def build_engine(settings: DatabaseSettings) -> Engine:
         drivername=settings.rop_postgres_driver,
         username=settings.rop_postgres_user,
         password=settings.rop_postgres_password,
-        host=POSTGRES_HOST,
+        host=settings.rop_postgres_host,
         port=settings.rop_postgres_port,
         database=settings.rop_postgres_db,
     )

@@ -102,6 +102,7 @@ jobs:
             --health-retries 10
       env:
         # Throwaway credentials of the CI service container, not a real secret.
+        ROP_POSTGRES_HOST: localhost
         ROP_POSTGRES_USER: rop_ci
         ROP_POSTGRES_PASSWORD: rop_ci
         ROP_POSTGRES_DB: rop_ci

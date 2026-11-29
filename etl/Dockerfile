@@ -18,8 +18,8 @@ COPY data/ ./data/
 COPY .env_docker ./.env
 COPY pyproject.toml ./pyproject.toml
 COPY etl/ ./etl/
-COPY src/__init__.py ./src/__init__.py
-COPY src/rop_config.py ./src/rop_config.py
+COPY metadata/ ./metadata/
+COPY shared/ ./shared/
 
 # install project moules after all copy commands
 RUN pip install -e .

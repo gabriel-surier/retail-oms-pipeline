@@ -21,6 +21,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    env_file:
+      - .env_docker
     networks:
       - default
 
@@ -44,7 +46,29 @@ services:
     networks:
       - default
 
-
+  rop-api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+      args:
+        PYTHON_VERSION: ${PYTHON_VERSION}
+    image: retail-oms-api:latest
+    container_name: rop-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${ROP_API_PORT}:8000"
+    env_file:
+      - .env_docker
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/oms/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - default
 
   airflow-init:
     hostname: airflow-init
