@@ -7,6 +7,8 @@
 The API is read only. It computes the simulator events from a start date to the limit
 date (yesterday, Paris calendar) and never writes in the OLTP: the only database
 access is the one-time read of the catalog (oms.product, oms.carrier) at startup.
+A window route gives the events of an explicit interval, up to now, for the DAG that
+runs every 5 minutes.
 Usage from the project root: uvicorn api.rop_api:app
 
 """
@@ -44,7 +46,7 @@ CHUNK_SIZE: Final[int] = 1000
 
 
 class ApiError(IngestionError):
-    """Raised when the requested start date cannot be served."""
+    """Raised when the requested dates cannot be served."""
 
 
 class HealthResponse(BaseModel):
@@ -98,6 +100,18 @@ def get_limit_date() -> date:
     return datetime.now(PARIS).date() - timedelta(days=1)
 
 
+def get_now() -> datetime:
+    """Returns the current moment, the upper bound of the window route.
+
+    It is read here, upstream of the extraction, so the extraction never reads the
+    clock and a test can replace this function.
+
+    Returns:
+        The current moment, with the UTC time zone.
+    """
+    return datetime.now(UTC)
+
+
 def _paris_midnight_utc(day: date) -> datetime:
     """Converts a Paris calendar day into its midnight, as a naive UTC moment.
 
@@ -111,6 +125,26 @@ def _paris_midnight_utc(day: date) -> datetime:
     """
     local = datetime.combine(day, time.min, tzinfo=PARIS)
     return local.astimezone(UTC).replace(tzinfo=None)
+
+
+def _to_naive_utc(moment: datetime, name: str) -> datetime:
+    """Converts a moment with a time zone into a naive UTC one.
+
+    Example: 2026-11-30T11:00:00+01:00 gives 2026-11-30 10:00.
+
+    Args:
+        moment: The moment to convert, which must carry a time zone.
+        name: The parameter name, used in the error message.
+
+    Returns:
+        The same moment in UTC, without time zone, as the simulator expects.
+
+    Raises:
+        ApiError: If the moment has no time zone.
+    """
+    if moment.tzinfo is None:
+        raise ApiError(f"{name} {moment} has no time zone, use ISO 8601 like ...Z")
+    return moment.astimezone(UTC).replace(tzinfo=None)
 
 
 def extract_events(
@@ -146,6 +180,44 @@ def extract_events(
     window_start = _paris_midnight_utc(start_date)
     window_end = _paris_midnight_utc(limit_date + timedelta(days=1))
     return generate_events(window_start, window_end, catalog, seed, init_date)
+
+
+def extract_window(
+    start_ts: datetime,
+    end_ts: datetime,
+    now: datetime,
+    catalog: Catalog,
+    settings: OmsSettings,
+) -> list[OrderCreated | StatusChanged | LineChanged]:
+    """Returns the simulator events of the window [start_ts, end_ts).
+
+    Example: 10:00 and 10:05 UTC give the events dated from 10:00:00 to 10:04:59.
+
+    Args:
+        start_ts: Start of the window, included, with a time zone.
+        end_ts: End of the window, excluded, with a time zone.
+        now: The current moment, with a time zone, given by get_now.
+        catalog: Products and carriers read from the PostgreSQL tables.
+        settings: Seed and init date of the simulation (ROP_SEED, ROP_INIT_DATE).
+
+    Returns:
+        The events of the window, sorted by the simulator. An empty window gives [].
+
+    Raises:
+        ApiError: If a date has no time zone, if start_ts is not before end_ts, if
+            start_ts is before the init date or if end_ts is after now.
+    """
+    start = _to_naive_utc(start_ts, "start_ts")
+    end = _to_naive_utc(end_ts, "end_ts")
+    if start >= end:
+        raise ApiError(f"start_ts {start_ts} is not before end_ts {end_ts}")
+    if start < _paris_midnight_utc(settings.rop_init_date):
+        raise ApiError(f"start_ts {start_ts} is before the init date")
+    if end > _to_naive_utc(now, "now"):
+        raise ApiError(f"end_ts {end_ts} is after now {now}")
+    return generate_events(
+        start, end, catalog, settings.rop_seed, settings.rop_init_date
+    )
 
 
 def _to_ndjson(
@@ -218,4 +290,41 @@ def read_events(
     logger.info(
         "start_date=%s limit_date=%s events=%d", start_date, limit_date, len(events)
     )
+    return StreamingResponse(_to_ndjson(events), media_type=NDJSON)
+
+
+@app.get("/oms/events/window", response_class=StreamingResponse)
+def read_window(
+    request: Request,
+    start_ts: Annotated[
+        datetime, Query(description="Window start, included, ISO 8601 with time zone.")
+    ],
+    end_ts: Annotated[
+        datetime, Query(description="Window end, excluded, ISO 8601 with time zone.")
+    ],
+    now: Annotated[datetime, Depends(get_now)],
+) -> StreamingResponse:
+    """Streams the simulated events of the window [start_ts, end_ts), one JSON per line.
+
+    Example: GET /oms/events/window?start_ts=2026-11-30T10:00:00Z&end_ts=...T10:05:00Z.
+
+    Args:
+        request: The request, which gives access to the state of the application.
+        start_ts: Start of the window, included.
+        end_ts: End of the window, excluded.
+        now: The current moment, given by get_now.
+
+    Returns:
+        The events as NDJSON, in the order of the simulated dates. Empty if none.
+
+    Raises:
+        HTTPException: With status 422 if the window is not valid.
+    """
+    settings: OmsSettings = request.app.state.settings
+    catalog: Catalog = request.app.state.catalog
+    try:
+        events = extract_window(start_ts, end_ts, now, catalog, settings)
+    except ApiError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    logger.info("start_ts=%s end_ts=%s events=%d", start_ts, end_ts, len(events))
     return StreamingResponse(_to_ndjson(events), media_type=NDJSON)
