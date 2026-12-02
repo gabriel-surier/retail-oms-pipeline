@@ -1,4 +1,4 @@
-name: ci_retail_footfall_pipeline
+name: ci_retail_oms_pipeline
 on:
   push:
     branches: [ "develop" ]
