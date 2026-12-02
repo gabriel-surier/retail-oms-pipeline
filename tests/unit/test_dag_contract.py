@@ -1,6 +1,6 @@
 """
 @File    :   test_dag_contract.py
-@Time    :   2026-11-03
+@Time    :   2026-12-02
 @Author  :   Gabriel SURIER
 @Purpose :   Unit test of the contract between the DAG variables and the settings
 """
@@ -9,11 +9,22 @@ import ast
 from pathlib import Path
 from typing import Final
 
-from shared.rop_common.rop_settings import PROJECT_ROOT, DatabaseSettings, OmsSettings
+import pytest
 
-DAG_FILE: Final[Path] = (
-    PROJECT_ROOT / "orchestration" / "dags" / "rop_fl001_0000_csv_erp_main.py"
+from shared.rop_common.rop_settings import (
+    PROJECT_ROOT,
+    ApiSettings,
+    DatabaseSettings,
+    OmsSettings,
+    RopSettings,
 )
+
+DAGS_DIR: Final[Path] = PROJECT_ROOT / "orchestration" / "dags"
+# Each DAG with the settings groups its container needs.
+DAG_SETTINGS: Final[dict[str, tuple[type[RopSettings], ...]]] = {
+    "rop_fl001_0000_csv_erp_main.py": (DatabaseSettings, OmsSettings),
+    "rop_fl002_0000_api_erp_main.py": (DatabaseSettings, OmsSettings, ApiSettings),
+}
 
 
 def read_variable_keys(path: Path) -> set[str]:
@@ -41,15 +52,20 @@ def read_variable_keys(path: Path) -> set[str]:
     raise AssertionError(f"VARIABLE_KEYS not found in {path}")
 
 
-def test_variable_keys_cover_settings() -> None:
-    """Checks that every required setting is passed by the DAG to the container."""
+@pytest.mark.parametrize("dag_file", sorted(DAG_SETTINGS))
+def test_variable_keys_cover_settings(dag_file: str) -> None:
+    """Checks that every required setting is passed by the DAG to the container.
+
+    Args:
+        dag_file: The DAG file name in the dags folder.
+    """
     required = {
         name.upper()
-        for settings in (DatabaseSettings, OmsSettings)
+        for settings in DAG_SETTINGS[dag_file]
         for name, field in settings.model_fields.items()
         if field.is_required()
     }
 
-    missing = sorted(required - read_variable_keys(DAG_FILE))
+    missing = sorted(required - read_variable_keys(DAGS_DIR / dag_file))
 
     assert not missing, f"Required settings missing in VARIABLE_KEYS: {missing}"

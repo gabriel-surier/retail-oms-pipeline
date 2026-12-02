@@ -5,7 +5,7 @@
 @Purpose :   Provides the application settings, one pydantic class per group
 """
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Final
 
@@ -55,3 +55,20 @@ class DatabaseSettings(RopSettings):
     rop_postgres_port: int
     rop_postgres_driver: str
     rop_postgres_host: str
+
+
+class ApiSettings(RopSettings):
+    """Access to the OMS API and, in DELTA mode, the window given by the DAG."""
+
+    # An empty variable (manual run, no data interval) counts as not set.
+    model_config = SettingsConfigDict(env_ignore_empty=True)
+
+    rop_api_url: str
+    rop_events_path: str
+    rop_window_path: str
+    # Value of ROP_LOAD_MOD that runs the full history, then today.
+    rop_init_mode: str
+    rop_api_timeout_s: float = 120.0
+    # Both bounds are ISO 8601 with a time zone, set from the Airflow data interval.
+    rop_window_start: datetime | None = None
+    rop_window_end: datetime | None = None
