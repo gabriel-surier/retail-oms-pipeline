@@ -1,0 +1,9 @@
+*/data/
+*.csv
+!data/*.csv
+/venv/
+/sandbox/
+.idea/
+__pycache__
+*.env*
+orchestration/logs/
