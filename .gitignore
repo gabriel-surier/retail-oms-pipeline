@@ -6,4 +6,5 @@
 .idea/
 __pycache__
 *.env*
+!.env_docker.example
 orchestration/logs/

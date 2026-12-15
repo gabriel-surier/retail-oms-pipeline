@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 
 # ASSUMPTION: image name, network and command are placeholders to adjust.
 # The command follows the folder seen in the traceback: etl/01_rop_f001_csv_erp.
-ETL_IMAGE = "retail-oms-etl:latest"
-ETL_NETWORK = "airflow-net"
+ETL_IMAGE = "{{ var.value.ROP_ETL_IMAGE}}"
+ETL_NETWORK = "db-net"
 ETL_COMMAND = "python -m etl.rop_fl001_csv_erp"
 
 
@@ -110,7 +110,9 @@ with DAG(
     default_args=default_args,
     description="retail oms pipeline workflow # 01",
     start_date=pendulum.datetime(2026, 10, 30, tz="Europe/Paris"),
-    schedule="0 8 * * *",
+    # Schedule: Admin > Variables > ROP_FL001_SCHEDULE, a cron (Europe/Paris), default
+    # "0 8 * * *". Examples: "30 7 * * 1-5" weekdays 07:30, "*/15 * * * *" every 15 min.
+    schedule=str(Variable.get("ROP_FL001_SCHEDULE", default="0 8 * * *")).strip(),
     catchup=False,
     tags={"rop", "demo"},
     user_defined_macros={"resolve_value": resolve_value},

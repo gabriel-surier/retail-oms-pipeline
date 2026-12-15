@@ -1,13 +1,13 @@
 # PostgreSQL demo service
 services:
   postgres:
-    image: oms-postgres:1.0
+    image: platform-db:17-1.0.0
     build:
       context: ./database
       dockerfile: Dockerfile
       args:
         ROP_POSTGRES_DB: ${ROP_POSTGRES_DB}
-    container_name: demo_dev_database
+    container_name: dev_db
     environment:
       POSTGRES_USER: ${ROP_POSTGRES_USER}
       POSTGRES_PASSWORD: ${ROP_POSTGRES_PASSWORD}
@@ -22,9 +22,10 @@ services:
       timeout: 5s
       retries: 5
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
       - default
+      - db-net
 
 
   # --- ETL image: NOT a long-running service. Built once (or on every ETL
@@ -39,10 +40,10 @@ services:
       dockerfile: etl/Dockerfile
       args:
         PYTHON_VERSION: ${PYTHON_VERSION}
-    image: retail-oms-etl:latest
+    image: retail-oms-etl:${IMAGE_TAG:-dev}
     profiles: ["build-only"]
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
       - default
 
@@ -52,15 +53,18 @@ services:
       dockerfile: api/Dockerfile
       args:
         PYTHON_VERSION: ${PYTHON_VERSION}
-    image: retail-oms-api:latest
+    image: retail-oms-api:${IMAGE_TAG:-dev}
     container_name: rop-api
+    # DEV: local postgres started and awaited.
+    # PROD: started with --no-deps, local postgres ignored (required: false).
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
     ports:
       - "${ROP_API_PORT}:8000"
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/oms/health')"]
@@ -68,7 +72,10 @@ services:
       timeout: 5s
       retries: 5
     networks:
-      - default
+        default:
+          priority: 100
+        db-net: {}
+
 
   airflow-init:
     hostname: airflow-init
@@ -87,14 +94,16 @@ services:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${ROP_POSTGRES_USER}:${ROP_POSTGRES_PASSWORD}@postgres/${ROP_POSTGRES_DB}
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "${AIRFLOW_ADMIN_USER}:admin"
       AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET}"
+      AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY}"
     # No entrypoint override: bypassing the base image's
     # native entrypoint skips its HOME/env setup for
     # arbitrary UIDs, breaking "airflow" imports.
     command: ["bash", "-c", "airflow db migrate"]
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
       - default
+      - db-net
 
 
   # --- Airflow API server / UI ---
@@ -130,6 +139,7 @@ services:
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "${AIRFLOW_ADMIN_USER}:admin"
       AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://api-server:${AIRFLOW_PORT}/execution/
       AIRFLOW__API__PORT: ${AIRFLOW_PORT}
+      AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY}"
       AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET}"
     ports:
       - "${AIRFLOW_PORT}:${AIRFLOW_PORT}"
@@ -138,9 +148,10 @@ services:
       - ./orchestration/logs:/opt/airflow/logs
     command: api-server
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
       - default
+      - db-net
 
   # --- Airflow scheduler ---
   # docker.sock is mounted here (Docker-outside-of-Docker): with
@@ -169,6 +180,7 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${ROP_POSTGRES_USER}:${ROP_POSTGRES_PASSWORD}@postgres/${ROP_POSTGRES_DB}
       AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://api-server:${AIRFLOW_PORT}/execution/
+      AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY}"
       AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET}"
     group_add:
       - "${DOCKER_GID}"
@@ -178,9 +190,10 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     command: scheduler
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
       - default
+      - db-net
 
   # --- Required in Airflow 3: DAG parsing is a separate, mandatory component,
   # no longer handled by the scheduler itself.
@@ -204,14 +217,17 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${ROP_POSTGRES_USER}:${ROP_POSTGRES_PASSWORD}@postgres/${ROP_POSTGRES_DB}
       AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET}"
+      AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY}"
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://api-server:${AIRFLOW_PORT}/execution/
     volumes:
       - ./orchestration/dags:/opt/airflow/dags:ro
       - ./orchestration/logs:/opt/airflow/logs
     command: dag-processor
     env_file:
-      - .env_docker
+      - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
       - default
+      - db-net
 
 
 volumes:
@@ -221,3 +237,5 @@ networks:
   default:
     name: airflow-net
     external: true
+  db-net:
+      external: true

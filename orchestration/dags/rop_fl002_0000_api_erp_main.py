@@ -7,7 +7,9 @@
 @Description :
 Scheduled runs load one window of ROP_REPLAY_INTERVAL_MIN minutes, the Airflow data
 interval, with the four flows in foreign key order: customer, order, line, outbox.
-A manual run with the parameter load_mod set to INIT loads the whole history instead.
+A manual run chooses its load with the parameter load_mod: DELTA (the last
+ROP_REPLAY_INTERVAL_MIN minutes), DELTA_J5 (the last 5 days) or INIT (the whole
+history). The container only receives INIT or DELTA, the window carries the rest.
 max_active_runs=1 keeps the runs, scheduled or manual, strictly one after the other.
 """
 
@@ -19,27 +21,23 @@ import pendulum
 from airflow import DAG
 from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Param, Variable, chain
+from airflow.sdk import Param, Variable
+from airflow.sdk.definitions.param import ParamsDict
 
 logger = logging.getLogger(__name__)
 
-ETL_IMAGE = "retail-oms-etl:latest"
-ETL_NETWORK = "airflow-net"
-ETL_PACKAGE = "etl.rop_fl002_api_erp"
-# One task per flow, so a failed flow is retried alone: every flow is idempotent.
-FLOWS = (
-    "rop_fl002_0100_api_erp_customer",
-    "rop_fl002_0200_api_erp_sales_order",
-    "rop_fl002_0300_api_erp_order_line",
-    "rop_fl002_0400_api_erp_outbox",
+ETL_IMAGE = "{{ var.value.ROP_ETL_IMAGE }}"
+ETL_NETWORK = "db-net"
+ETL_COMMAND = "python -m etl.rop_fl002_api_erp"
+
+# Read from the Airflow Variable each time the file is parsed: change
+# ROP_REPLAY_INTERVAL_MIN in the console to change the schedule (minutes, 1 or more).
+REPLAY_INTERVAL_MIN = int(
+    str(Variable.get("ROP_REPLAY_INTERVAL_MIN", default="5")).strip()
 )
 
-# Read from the process environment, not from the Airflow database, because the
-# schedule is needed every time the file is parsed.
-REPLAY_INTERVAL_MIN = int(os.getenv("ROP_REPLAY_INTERVAL_MIN", "5"))
-
 # ASSUMPTION: the hosts follow docker-compose.yaml: service postgres, container
-# rop-api listening on port 8000 inside the airflow-net network.
+# rop-api listening on port 8000, reached through the db-net network.
 VARIABLE_KEYS = {
     "ROP_LOAD_MOD": "DELTA",
     "ROP_DELTA_DAYS": "1",
@@ -58,14 +56,18 @@ VARIABLE_KEYS = {
     "ROP_INIT_MODE": "INIT",
 }
 
-# A manual run has an empty data interval (start equals end): its window is then the
-# last REPLAY_INTERVAL_MIN minutes before the end, so a manual DELTA run reloads the
-# latest window. It is safe to repeat, the flows ignore what is already stored.
+# Start of the window of the run. Scheduled run: its data interval. Manual run (its
+# data interval is empty): the last REPLAY_INTERVAL_MIN minutes, or the last 5 days
+# with DELTA_J5. Every flow is idempotent, so replaying a period is safe.
 WINDOW_START_TEMPLATE = (
-    "{% if data_interval_end %}{{ (data_interval_start "
-    "if data_interval_start != data_interval_end "
-    f"else data_interval_end.subtract(minutes={REPLAY_INTERVAL_MIN})).isoformat() }}}}"
-    "{% endif %}"
+    "{% if data_interval_end %}"
+    "{% if params.load_mod == 'DELTA_J5' %}"
+    "{{ data_interval_end.subtract(days=5).isoformat() }}"
+    "{% elif data_interval_start != data_interval_end %}"
+    "{{ data_interval_start.isoformat() }}"
+    "{% else %}"
+    f"{{{{ data_interval_end.subtract(minutes={REPLAY_INTERVAL_MIN}).isoformat() }}}}"
+    "{% endif %}{% endif %}"
 )
 
 # Every key of VARIABLE_KEYS becomes a templated container variable. The load mode
@@ -75,9 +77,11 @@ ETL_ENVIRONMENT = {
     "AIRFLOW_CTX_DAG_RUN_ID": "{{ run_id }}",
     "AIRFLOW_CTX_EXECUTION_DATE": "{{ ts }}",
     **{key: "{{ resolve_value('" + key + "') }}" for key in VARIABLE_KEYS},
-    "ROP_LOAD_MOD": "{{ params.load_mod }}",
+    "ROP_LOAD_MOD": "{{ 'INIT' if params.load_mod == 'INIT' else 'DELTA' }}",
     "ROP_WINDOW_START": WINDOW_START_TEMPLATE,
-    "ROP_WINDOW_END": "{{ data_interval_end.isoformat() if data_interval_end else '' }}",
+    "ROP_WINDOW_END": (
+        "{{ data_interval_end.isoformat() if data_interval_end else '' }}"
+    ),
 }
 
 default_args = {
@@ -141,13 +145,23 @@ with DAG(
     dag_id="rop_fl002_0000_api_erp_main",
     default_args=default_args,
     description="retail oms pipeline workflow # 02",
-    # ASSUMPTION: set start_date to the day of the go-live, catchup replays every
-    # window since this date, and a replayed window changes nothing (idempotence).
+    # ASSUMPTION: catchup is off, so start_date only anchors the schedule and a
+    # missed period is replayed by hand with load_mod=DELTA_J5 (idempotent flows).
     start_date=pendulum.datetime(2026, 12, 2, tz="Europe/Paris"),
+    # Schedule: Admin > Variables > ROP_REPLAY_INTERVAL_MIN, whole minutes (default 5).
+    # Manual run: parameter load_mod = DELTA (last N min), DELTA_J5 (last 5 days) or INIT.
     schedule=timedelta(minutes=REPLAY_INTERVAL_MIN),
-    catchup=True,
+    catchup=False,
     max_active_runs=1,
-    params={"load_mod": Param("DELTA", enum=["DELTA", "INIT"])},
+    params=ParamsDict(
+        {
+            "load_mod": Param(
+                "DELTA",
+                enum=["DELTA", "DELTA_J5", "INIT"],
+                description="DELTA: window of the run, DELTA_J5: last 5 days, INIT: all",
+            )
+        }
+    ),
     tags={"rop", "demo"},
     user_defined_macros={"resolve_value": resolve_value},
 ) as dag:
@@ -157,18 +171,15 @@ with DAG(
         python_callable=log_and_resolve_variables,
     )
 
-    flow_tasks = [
-        DockerOperator(
-            task_id=f"{flow}_run",
-            image=ETL_IMAGE,
-            docker_url="unix://var/run/docker.sock",
-            network_mode=ETL_NETWORK,
-            command=f"python -m {ETL_PACKAGE}.{flow}",
-            environment=ETL_ENVIRONMENT,
-            auto_remove="success",
-            mount_tmp_dir=False,
-        )
-        for flow in FLOWS
-    ]
+    run_main = DockerOperator(
+        task_id="rop_fl002_0000_api_erp_run_main",
+        image=ETL_IMAGE,
+        docker_url="unix://var/run/docker.sock",
+        network_mode=ETL_NETWORK,
+        command=ETL_COMMAND,
+        environment=ETL_ENVIRONMENT,
+        auto_remove="success",
+        mount_tmp_dir=False,
+    )
 
-    chain(log_variables, *flow_tasks)
+    log_variables >> run_main  # pylint: disable=pointless-statement
