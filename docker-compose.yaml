@@ -13,7 +13,7 @@ services:
       POSTGRES_PASSWORD: ${ROP_POSTGRES_PASSWORD}
       POSTGRES_DB: ${ROP_POSTGRES_DB}
     ports:
-      - "${ROP_POSTGRES_PORT}:5432"
+      - "${ROP_POSTGRES_HOST_PORT}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
