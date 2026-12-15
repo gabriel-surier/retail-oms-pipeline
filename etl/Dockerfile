@@ -15,7 +15,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY data/ ./data/
 
 # setup project modules
-COPY .env_docker ./.env
 COPY pyproject.toml ./pyproject.toml
 COPY etl/ ./etl/
 COPY metadata/ ./metadata/
