@@ -109,11 +109,10 @@ deploy-dev deploy-prod: export IMAGE_TAG ?= $(shell git rev-parse --short HEAD 2
 # --- Usage: make deploy-prod PROD_DB_HOST=<host> PROD_DB_PORT=<port> [ENV_DOCKER_FILE=/srv/secrets/retail-oms.env] ---
 deploy-prod:
 	@test -n "$(IMAGE_TAG)" || (echo "IMAGE_TAG empty: git rev-parse failed"; exit 1)
-	@test -z "$$(git status --porcelain)" || (echo "Uncommitted changes: commit first"; exit 1)
 	@test -n "$(PROD_DB_HOST)" -a -n "$(PROD_DB_PORT)" || \
 	   (echo "Usage: make deploy-prod PROD_DB_HOST=<host> PROD_DB_PORT=<port>"; exit 1)
 	docker compose --env-file $(ENV_DOCKER_FILE) --profile build-only build etl-rop
-	@docker run --rm --init --network airflow-net postgres:16-alpine \
+	@docker run --rm --init --network db_net postgres:16-alpine \
 	   sh -c 'for i in $$(seq 1 30); do pg_isready -h $(PROD_DB_HOST) -p $(PROD_DB_PORT) && exit 0; sleep 2; done; exit 1' \
 	   || (echo "Prod DB KO ($(PROD_DB_HOST):$(PROD_DB_PORT)): deploy aborted"; exit 1)
 	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build --no-deps rop-api

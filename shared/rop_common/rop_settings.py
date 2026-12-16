@@ -36,6 +36,12 @@ class WorkflowSettings(RopSettings):
     rop_stop_on_error: bool = True
 
 
+class GcsSettings(RopSettings):
+    """Cloud Storage bucket of the extracts, the credentials come from Google."""
+
+    rop_gcs_bucket: str
+
+
 class OmsSettings(RopSettings):
     """Parameters of the oms simulation, not used by the ERP ingestion."""
 
