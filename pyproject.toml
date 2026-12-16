@@ -23,7 +23,7 @@ warn_redundant_casts = true
 exclude = ["venv/", "\\.venv/", "sandbox/"]
 
 [[tool.mypy.overrides]]
-module = ["airflow.*"]
+module = ["airflow.*","pyarrow.*", "google.cloud.*", "docker.*"]
 ignore_missing_imports = true
 
 [tool.pylint.MAIN]

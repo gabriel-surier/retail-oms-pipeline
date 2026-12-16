@@ -5,3 +5,5 @@ SQLAlchemy==2.1.6
 psycopg[binary]==3.3.6
 PyYAML==6.0.3
 httpx==0.28.1
+google-cloud-storage==3.17.1
+pyarrow==25.0.1
