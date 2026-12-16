@@ -8,7 +8,7 @@
 Scheduled runs load one window of ROP_REPLAY_INTERVAL_MIN minutes, the Airflow data
 interval, with the four flows in foreign key order: customer, order, line, outbox.
 A manual run chooses its load with the parameter load_mod: DELTA (the last
-ROP_REPLAY_INTERVAL_MIN minutes), DELTA_J5 (the last 5 days) or INIT (the whole
+ROP_REPLAY_INTERVAL_MIN minutes), DELTA_N5 (the last 5 days) or INIT (the whole
 history). The container only receives INIT or DELTA, the window carries the rest.
 max_active_runs=1 keeps the runs, scheduled or manual, strictly one after the other.
 """
@@ -58,10 +58,10 @@ VARIABLE_KEYS = {
 
 # Start of the window of the run. Scheduled run: its data interval. Manual run (its
 # data interval is empty): the last REPLAY_INTERVAL_MIN minutes, or the last 5 days
-# with DELTA_J5. Every flow is idempotent, so replaying a period is safe.
+# with DELTA_N5. Every flow is idempotent, so replaying a period is safe.
 WINDOW_START_TEMPLATE = (
     "{% if data_interval_end %}"
-    "{% if params.load_mod == 'DELTA_J5' %}"
+    "{% if params.load_mod == 'DELTA_N5' %}"
     "{{ data_interval_end.subtract(days=5).isoformat() }}"
     "{% elif data_interval_start != data_interval_end %}"
     "{{ data_interval_start.isoformat() }}"
@@ -146,10 +146,10 @@ with DAG(
     default_args=default_args,
     description="retail oms pipeline workflow # 02",
     # ASSUMPTION: catchup is off, so start_date only anchors the schedule and a
-    # missed period is replayed by hand with load_mod=DELTA_J5 (idempotent flows).
+    # missed period is replayed by hand with load_mod=DELTA_N5 (idempotent flows).
     start_date=pendulum.datetime(2026, 12, 2, tz="Europe/Paris"),
     # Schedule: Admin > Variables > ROP_REPLAY_INTERVAL_MIN, whole minutes (default 5).
-    # Manual run: parameter load_mod = DELTA (last N min), DELTA_J5 (last 5 days) or INIT.
+    # Manual run: parameter load_mod = DELTA (last N min), DELTA_N5 (last 5 days) or INIT.
     schedule=timedelta(minutes=REPLAY_INTERVAL_MIN),
     catchup=False,
     max_active_runs=1,
@@ -157,8 +157,8 @@ with DAG(
         {
             "load_mod": Param(
                 "DELTA",
-                enum=["DELTA", "DELTA_J5", "INIT"],
-                description="DELTA: window of the run, DELTA_J5: last 5 days, INIT: all",
+                enum=["DELTA", "DELTA_N5", "INIT"],
+                description="DELTA: window of the run, DELTA_N5: last 5 days, INIT: all",
             )
         }
     ),
