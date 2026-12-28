@@ -2,14 +2,16 @@
 @File    :   rop_fl003_0000_erp_gcp_main.py
 @Time    :   2026-12-16
 @Author  :   Gabriel SURIER
-@Purpose :   Create the Airflow DAG that extracts the OLTP tables to Cloud Storage
+@Purpose :   Create the Airflow DAG of the night batch: extract, Dataform, audit
 
 @Description :
-The night run extracts the last ROP_DELTA_DAYS days (J-5 to J-1 by default) of the
-oms tables to Parquet files on Cloud Storage. A manual run with the parameter
-load_mod set to INIT extracts the whole tables instead. The files are replaced at
-every run, so a rerun gives the same result. max_active_runs=1 keeps the runs,
-scheduled or manual, strictly one after the other.
+Three tasks, one per workflow. 0100 extracts the last ROP_DELTA_DAYS days (J-5 to
+J-1 by default) of the oms tables to Parquet files on Cloud Storage, or the whole
+tables when a manual run sets the parameter load_mod to INIT. 0200 runs Dataform
+and passes the name of its invocation, as the XCom of the task, to 0300, which
+logs the actions of the invocation. 0300 runs even when 0200 fails. The files are
+replaced at every run, so a rerun gives the same result. max_active_runs=1 keeps
+the runs, scheduled or manual, strictly one after the other.
 """
 
 import logging
@@ -18,27 +20,30 @@ from datetime import timedelta
 
 import pendulum
 from airflow import DAG
+from airflow.providers.docker.exceptions import DockerContainerFailedException
 from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Param, Variable
+from airflow.sdk import Context, Param, Variable
 from airflow.sdk.definitions.param import ParamsDict
 from docker.types import Mount
 
 logger = logging.getLogger(__name__)
 
 ETL_IMAGE = "{{ var.value.ROP_ETL_IMAGE }}"
-# ASSUMPTION: the containers of db-net reach Cloud Storage through the Docker
-# gateway of the host, no other network is needed for the Internet.
-ETL_NETWORK = "db-net"
-ETL_COMMAND = "python -m etl.rop_fl003_erp_gcp"
+# Read at parse time (not templated fields), the DAG does not import if one is missing.
+# ASSUMPTION: this network reaches the Internet through the Docker gateway.
+ROP_ETL_NETWORK = str(Variable.get("ROP_ETL_NETWORK")).strip()
 
-# The service account key stays outside the image and the repository. The source is
-# a path of the host, identical on the PC and on the VPS, mounted read-only.
-GCS_KEY_HOST_PATH = "/srv/secrets/sa-oms-gcs.json"
-GCS_KEY_CONTAINER_PATH = "/run/secrets/sa-oms-gcs.json"
+# Keys mounted read-only: sa-oms-gcs for 0100, sa-airflow for 0200 and 0300.
+ROP_GCS_KEY_HOST_PATH = str(Variable.get("ROP_GCS_KEY_HOST_PATH")).strip()
+ROP_GCS_KEY_CONTAINER_PATH = "/run/secrets/sa-oms-gcs.json"
+ROP_AIRFLOW_KEY_HOST_PATH = str(Variable.get("ROP_AIRFLOW_KEY_HOST_PATH")).strip()
+ROP_AIRFLOW_KEY_CONTAINER_PATH = str(
+    Variable.get("ROP_AIRFLOW_KEY_CONTAINER_PATH")
+).strip()
 
-# ASSUMPTION: the hosts follow docker-compose.yaml, service postgres. Set the real
-# values in Admin > Variables, the defaults are only a fallback.
+# Fallback values, the real ones are set in Admin > Variables.
+# ASSUMPTION: the database host follows docker-compose.yaml, service postgres.
 VARIABLE_KEYS = {
     "ROP_STOP_ON_ERROR": "true",
     "ROP_LOAD_MOD": "DELTA",
@@ -53,6 +58,13 @@ VARIABLE_KEYS = {
     "ROP_POSTGRES_PORT": "5432",
     "ROP_POSTGRES_DRIVER": "postgresql+psycopg",
     "ROP_GCS_BUCKET": "demo-oms-bucket",
+    "ROP_GCP_PROJECT": "develop-retail-oms",
+    "ROP_DATAFORM_REPOSITORY": (
+        "projects/develop-retail-oms/locations/europe-west9/repositories/dev-oms-dataform"
+    ),
+    "ROP_DATAFORM_GIT_COMMITISH": "main",
+    "ROP_DATAFORM_DELAY": "30",
+    "ROP_DATAFORM_TIMEOUT": "3600",
 }
 
 # Every key of VARIABLE_KEYS becomes a templated container variable. The load mode
@@ -63,7 +75,6 @@ ETL_ENVIRONMENT = {
     "AIRFLOW_CTX_EXECUTION_DATE": "{{ ts }}",
     **{key: "{{ resolve_value('" + key + "') }}" for key in VARIABLE_KEYS},
     "ROP_LOAD_MOD": "{{ 'INIT' if params.load_mod == 'INIT' else 'DELTA' }}",
-    "GOOGLE_APPLICATION_CREDENTIALS": GCS_KEY_CONTAINER_PATH,
 }
 
 default_args = {
@@ -72,6 +83,37 @@ default_args = {
     "retries": 1,
     "retry_delay": timedelta(minutes=5),
 }
+
+
+# The ancestors are the ones of DockerOperator, not a design choice of this class.
+class DataformDockerOperator(DockerOperator):  # pylint: disable=too-many-ancestors
+    """DockerOperator that keeps the invocation name as XCom when the container fails.
+
+    Airflow pushes the last log line only if the container succeeds. A failed Dataform
+    run still has an invocation, which the audit must read, so the name is pushed
+    before the failure is raised.
+    """
+
+    def execute(self, context: Context) -> list[str] | str | None:
+        """Runs the container and pushes the invocation name, even on failure.
+
+        Args:
+            context: The Airflow context of the task instance.
+
+        Returns:
+            The last log line of the container, as DockerOperator does.
+
+        Raises:
+            DockerContainerFailedException: If the container fails, after the push.
+        """
+        try:
+            return super().execute(context)
+        except DockerContainerFailedException as exc:
+            last_line = str(exc.logs[-1]) if exc.logs else ""
+            # Only a full invocation name is passed: any other last line is an error.
+            if last_line.startswith("projects/"):
+                context["ti"].xcom_push(key="return_value", value=last_line)
+            raise
 
 
 def resolve(key: str) -> tuple[str, str]:
@@ -152,17 +194,20 @@ with DAG(
         python_callable=log_and_resolve_variables,
     )
 
-    run_main = DockerOperator(
-        task_id="rop_fl003_0000_erp_gcp_run_main",
+    run_extract = DockerOperator(
+        task_id="rop_fl003_0100_erp_gcp_run_extract",
         image=ETL_IMAGE,
         docker_url="unix://var/run/docker.sock",
-        network_mode=ETL_NETWORK,
-        command=ETL_COMMAND,
-        environment=ETL_ENVIRONMENT,
+        network_mode=ROP_ETL_NETWORK,
+        command="python -m etl.rop_fl003_erp_gcp.rop_fl003_0100_erp_gcp_extractToGCS",
+        environment={
+            **ETL_ENVIRONMENT,
+            "GOOGLE_APPLICATION_CREDENTIALS": ROP_GCS_KEY_CONTAINER_PATH,
+        },
         mounts=[
             Mount(
-                source=GCS_KEY_HOST_PATH,
-                target=GCS_KEY_CONTAINER_PATH,
+                source=ROP_GCS_KEY_HOST_PATH,
+                target=ROP_GCS_KEY_CONTAINER_PATH,
                 type="bind",
                 read_only=True,
             )
@@ -171,4 +216,58 @@ with DAG(
         mount_tmp_dir=False,
     )
 
-    log_variables >> run_main  # pylint: disable=pointless-statement
+    # No retry: a second invocation after a failure would run the SQL, and bill it,
+    # again for the same error.
+    run_dataform = DataformDockerOperator(
+        task_id="rop_fl003_0200_erp_gcp_run_dataform",
+        image=ETL_IMAGE,
+        docker_url="unix://var/run/docker.sock",
+        network_mode=ROP_ETL_NETWORK,
+        command="python -m etl.rop_fl003_erp_gcp.rop_fl003_0200_erp_gcp_runDataform",
+        environment={
+            **ETL_ENVIRONMENT,
+            "GOOGLE_APPLICATION_CREDENTIALS": ROP_AIRFLOW_KEY_CONTAINER_PATH,
+        },
+        mounts=[
+            Mount(
+                source=ROP_AIRFLOW_KEY_HOST_PATH,
+                target=ROP_AIRFLOW_KEY_CONTAINER_PATH,
+                type="bind",
+                read_only=True,
+            )
+        ],
+        auto_remove="success",
+        mount_tmp_dir=False,
+        retries=0,
+    )
+
+    # The invocation name is the XCom of the Dataform task, empty if it never started.
+    run_audit = DockerOperator(
+        task_id="rop_fl003_0300_erp_gcp_run_audit",
+        image=ETL_IMAGE,
+        docker_url="unix://var/run/docker.sock",
+        network_mode=ROP_ETL_NETWORK,
+        command="python -m etl.rop_fl003_erp_gcp.rop_fl003_0300_erp_gcp_auditDataform",
+        environment={
+            **ETL_ENVIRONMENT,
+            "GOOGLE_APPLICATION_CREDENTIALS": ROP_AIRFLOW_KEY_CONTAINER_PATH,
+            "ROP_DATAFORM_INVOCATION": (
+                "{{ (ti.xcom_pull(task_ids='rop_fl003_0200_erp_gcp_run_dataform')"
+                " or '') | trim }}"
+            ),
+        },
+        mounts=[
+            Mount(
+                source=ROP_AIRFLOW_KEY_HOST_PATH,
+                target=ROP_AIRFLOW_KEY_CONTAINER_PATH,
+                type="bind",
+                read_only=True,
+            )
+        ],
+        auto_remove="success",
+        mount_tmp_dir=False,
+        trigger_rule="all_done",
+    )
+
+    # pylint: disable-next=pointless-statement
+    log_variables >> run_extract >> run_dataform >> run_audit
