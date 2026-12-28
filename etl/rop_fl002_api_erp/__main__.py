@@ -14,6 +14,7 @@ Usage from the project root: python -m etl.rop_fl002_api_erp
 """
 
 import logging
+import sys
 from collections.abc import Callable
 from typing import Final
 
@@ -74,4 +75,9 @@ def main(stop_on_error: bool = True) -> None:
 
 
 if __name__ == "__main__":
-    main(stop_on_error=WorkflowSettings().rop_stop_on_error)
+    # Exit without a traceback: the one of the failed workflow is already logged.
+    try:
+        main(stop_on_error=WorkflowSettings().rop_stop_on_error)
+    except IngestionError as error:
+        logger.error("FAIL %s", error)
+        sys.exit(1)
