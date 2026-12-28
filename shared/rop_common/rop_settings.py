@@ -42,6 +42,32 @@ class GcsSettings(RopSettings):
     rop_gcs_bucket: str
 
 
+class DataformRunSettings(RopSettings):
+    """Dataform repository to run, branch to compile and waiting times."""
+
+    # Full name: projects/<project>/locations/<location>/repositories/<repository>
+    rop_dataform_repository: str
+    # ASSUMPTION: Dataform runs the SQL as sa-oms-dataform (setup_gcp.sh).
+    rop_dataform_service_account: str = (
+        "sa-oms-dataform@develop-retail-oms.iam.gserviceaccount.com"
+    )
+    # Branch of the Git repository linked to Dataform: main in prod, develop in dev.
+    rop_dataform_git_commitish: str = "main"
+    # Seconds between two reads of the invocation.
+    rop_dataform_delay: int = 30
+    # Seconds after which the invocation is cancelled and the workflow fails.
+    rop_dataform_timeout: int = 3600
+
+
+class DataformAuditSettings(RopSettings):
+    """Project of the BigQuery jobs and Dataform invocation to audit."""
+
+    rop_gcp_project: str
+    rop_bq_location: str = "europe-west9"
+    # Full name of the workflow invocation, passed by the DAG from the run task.
+    rop_dataform_invocation: str
+
+
 class OmsSettings(RopSettings):
     """Parameters of the oms simulation, not used by the ERP ingestion."""
 

@@ -9,7 +9,8 @@ One Parquet file per table is written to gs://<bucket>/<PREFIX>/<table>.parquet 
 replaced at every run, so a rerun gives the same files. The mode is ROP_LOAD_MOD,
 like in the API ERP flow: INIT writes every row of the tables, any other value is
 DELTA and writes the rows with an updated_ts from J-ROP_DELTA_DAYS to J-1.
-The later load into BigQuery raw reads these files.
+Every row carries tec_load_ts, the extraction date in UTC, the same for all the tables
+of a run. The later load into BigQuery raw reads these files.
 The Parquet schema is explicit, so an empty window still gives a valid file with
 the right columns and types.
 Extra dependencies beyond the declared stack: google-cloud-storage and pyarrow.
@@ -45,11 +46,12 @@ FLOW_NAME: Final[str] = "erp_gcp_extractToGCS"
 PREFIX: Final[str] = "rop_fl003_0100_erp_gcp_extractToGCS/raw"
 SCHEMA_NAME: Final[str] = "oms."
 WINDOW_COLUMN: Final[str] = "updated_ts"
+LOAD_COLUMN: Final[str] = "tec_load_ts"
 # Value of ROP_LOAD_MOD that extracts every row, any other value is DELTA.
 INIT_MODE: Final[str] = "INIT"
 # ASSUMPTION: oms timestamps are naive UTC, so the files carry them as UTC timestamps.
 TS: Final[pa.DataType] = pa.timestamp("us", tz="UTC")
-# Columns follow the oltp to raw mapping sheet, tec_load_ts is added by the raw load.
+# Columns read from the oms tables, extract_table adds tec_load_ts to each file.
 SCHEMAS: Final[dict[str, pa.Schema]] = {
     "oms.customer": pa.schema(
         [
@@ -281,6 +283,7 @@ def extract_table(
     bucket: Bucket,
     table_name: str,
     window: tuple[datetime, datetime] | None,
+    load_ts: datetime,
 ) -> int:
     """Extracts one table to its Parquet file, in full or for the window.
 
@@ -290,13 +293,16 @@ def extract_table(
         table_name: The table as schema.table, a key of SCHEMAS.
         window: The start (included) and the end (excluded) of updated_ts, or None
             to extract every row.
+        load_ts: The extraction date in UTC, written in tec_load_ts on every row.
 
     Returns:
         The number of rows written.
     """
     schema = SCHEMAS[table_name]
     rows = select_rows(engine, table_name, schema.names, window)
-    data = to_parquet_bytes(build_arrow_table(rows, schema))
+    stamped_rows = [{**row, LOAD_COLUMN: load_ts} for row in rows]
+    file_schema = schema.append(pa.field(LOAD_COLUMN, TS))
+    data = to_parquet_bytes(build_arrow_table(stamped_rows, file_schema))
     blob_name = f"{PREFIX}/{table_name.removeprefix(SCHEMA_NAME)}.parquet"
     upload_parquet(bucket, blob_name, data)
     logger.info("OK table=%s rows=%d file=%s", table_name, len(rows), blob_name)
@@ -315,12 +321,15 @@ def main() -> int:
     configure_logging()
     logger.info("START flow=%s", FLOW_NAME)
     try:
+        now = datetime.now(UTC)
         oms = OmsSettings()
         # ASSUMPTION: the INIT tables fit in memory, like the INIT events of flow 2.
-        window = pick_window(oms.rop_load_mod, oms.rop_delta_days, datetime.now(UTC))
+        window = pick_window(oms.rop_load_mod, oms.rop_delta_days, now)
         engine = build_engine(DatabaseSettings())
         bucket = open_bucket(GcsSettings())
-        total = sum(extract_table(engine, bucket, name, window) for name in SCHEMAS)
+        total = sum(
+            extract_table(engine, bucket, name, window, now) for name in SCHEMAS
+        )
     except (IngestionError, SQLAlchemyError, ValidationError):
         logger.exception("FAIL flow=%s", FLOW_NAME)
         return 1
