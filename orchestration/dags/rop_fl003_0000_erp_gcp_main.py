@@ -36,7 +36,7 @@ ROP_ETL_NETWORK = str(Variable.get("ROP_ETL_NETWORK")).strip()
 
 # Keys mounted read-only: sa-oms-gcs for 0100, sa-airflow for 0200 and 0300.
 ROP_GCS_KEY_HOST_PATH = str(Variable.get("ROP_GCS_KEY_HOST_PATH")).strip()
-ROP_GCS_KEY_CONTAINER_PATH = "/run/secrets/sa-oms-gcs.json"
+ROP_GCS_KEY_CONTAINER_PATH = str(Variable.get("ROP_GCS_KEY_CONTAINER_PATH")).strip()
 ROP_AIRFLOW_KEY_HOST_PATH = str(Variable.get("ROP_AIRFLOW_KEY_HOST_PATH")).strip()
 ROP_AIRFLOW_KEY_CONTAINER_PATH = str(
     Variable.get("ROP_AIRFLOW_KEY_CONTAINER_PATH")
