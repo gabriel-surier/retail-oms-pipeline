@@ -96,12 +96,14 @@ password:
 	echo "Airflow admin password: $$pass"
 
 # --- Usage: make deploy-dev [ENV_DOCKER_FILE=...] ---
-# --- Same steps as deploy-prod. Local postgres is started and awaited via depends_on. ---
+# --- Same steps as deploy-prod, after starting local postgres and the scheduler like make up. ---
+# --- --no-deps: with another env file, compose would recreate postgres and stop the scheduler. ---
 deploy-dev: network
 	@test -n "$(IMAGE_TAG)" || (echo "IMAGE_TAG empty: git rev-parse failed"; exit 1)
 	@test -z "$$(git status --porcelain)" || (echo "Uncommitted changes: commit first"; exit 1)
 	docker compose --env-file $(ENV_DOCKER_FILE) --profile build-only build etl-rop
-	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build rop-api rop-publisher rop-stream
+	docker compose --env-file $(ENV_FILE) up -d airflow-scheduler
+	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build --no-deps rop-api rop-publisher rop-stream
 	docker exec airflow-scheduler airflow variables set ROP_ETL_IMAGE retail-oms-etl:$(IMAGE_TAG)
 
 # --- Image tag = short SHA of the HEAD commit, no manual tag. Only for deploy-dev and deploy-prod. ---

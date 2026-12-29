@@ -180,6 +180,7 @@ services:
       - ./orchestration/dags:/opt/airflow/dags:ro
       - ./orchestration/logs:/opt/airflow/logs
     command: api-server
+    restart: on-failure
     env_file:
       - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
@@ -222,6 +223,7 @@ services:
       - ./orchestration/logs:/opt/airflow/logs
       - /var/run/docker.sock:/var/run/docker.sock
     command: scheduler
+    restart: on-failure
     env_file:
       - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
@@ -256,6 +258,7 @@ services:
       - ./orchestration/dags:/opt/airflow/dags:ro
       - ./orchestration/logs:/opt/airflow/logs
     command: dag-processor
+    restart: on-failure
     env_file:
       - ${ENV_DOCKER_FILE:-.env_docker}
     networks:
