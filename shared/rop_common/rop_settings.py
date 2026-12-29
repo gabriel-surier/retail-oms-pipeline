@@ -77,6 +77,19 @@ class PublisherSettings(RopSettings):
     rop_publisher_poll_s: float = 2.0
     # Rows published, then recorded in ops.publish_checkpoint, in one batch.
     rop_publisher_batch_size: int = 500
+    # Percentage of the events published twice, to simulate at-least-once delivery.
+    rop_publisher_duplicate_pct: int = 1
+    # Seconds to wait for Pub/Sub to store a message, the service fails after that.
+    rop_publisher_timeout_s: float = 60.0
+
+
+class StreamSettings(RopSettings):
+    """Pub/Sub subscription read by Beam and BigQuery table it feeds."""
+
+    rop_gcp_project: str
+    rop_pubsub_subscription: str = "rop-orders-events-sub"
+    # Dataset and table, in the project rop_gcp_project.
+    rop_raw_status_event_table: str = "raw.raw_status_event"
 
 
 class OmsSettings(RopSettings):

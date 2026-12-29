@@ -14,7 +14,6 @@ At the very first start the service begins at the end of the outbox: the history
 to BigQuery through flow 3. Any error ends the service, Docker restarts it.
 """
 
-import json
 import logging
 import sys
 from collections.abc import Sequence
@@ -33,6 +32,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from shared.rop_common.rop_db import build_engine, reflect_table
 from shared.rop_common.rop_errors import IngestionError
+from shared.rop_common.rop_events import StatusEvent
 from shared.rop_common.rop_logging import configure_logging
 from shared.rop_common.rop_settings import DatabaseSettings, PublisherSettings
 
@@ -43,9 +43,6 @@ OUTBOX_NAME: Final[str] = "oms.outbox"
 CHECKPOINT_NAME: Final[str] = "ops.publish_checkpoint"
 # Channel of the trigger trg_outbox_notify (03 - Triggers.sql).
 LISTEN_STATEMENT: Final[str] = "LISTEN outbox_inserted"
-# Percentage of the events published twice, to simulate at-least-once delivery.
-DUPLICATE_PCT: Final[int] = 1
-PUBLISH_TIMEOUT_S: Final[float] = 60.0
 PARIS: Final[ZoneInfo] = ZoneInfo("Europe/Paris")
 
 
@@ -66,23 +63,24 @@ def open_publisher() -> PublisherClient:
         ) from exc
 
 
-def is_duplicated(event_cd: str) -> bool:
+def is_duplicated(event_cd: str, duplicate_pct: int) -> bool:
     """Tells if an event is published twice. The choice is stable between two runs.
 
     Args:
         event_cd: The source code of the event.
+        duplicate_pct: The percentage of the events to publish twice.
 
     Returns:
-        True for about DUPLICATE_PCT percent of the events.
+        True for about duplicate_pct percent of the events.
     """
-    return crc32(event_cd.encode()) % 100 < DUPLICATE_PCT
+    return crc32(event_cd.encode()) % 100 < duplicate_pct
 
 
 def build_message(row: RowMapping) -> bytes:
     """Builds the JSON message of an outbox row.
 
     Example: {"event_id": 1000011, "event_cd": "EVT-00001000011", "order_id": 100001,
-    "customer_id": 1, "status_cd": "created", "event_ts": "2026-01-01T08:00:00+00:00"}.
+    "customer_id": 1, "status_cd": "created", "event_ts": "2026-01-01T08:00:00Z"}.
 
     Args:
         row: The outbox row.
@@ -92,15 +90,11 @@ def build_message(row: RowMapping) -> bytes:
     """
     # ASSUMPTION: event_ts is naive UTC and never NULL, flow 2 always sets it.
     event_ts: datetime = row["event_ts"]
-    message = {
-        "event_id": row["event_id"],
-        "event_cd": row["event_cd"],
-        "order_id": row["order_id"],
-        "customer_id": row["customer_id"],
-        "status_cd": row["status_cd"],
-        "event_ts": event_ts.replace(tzinfo=UTC).isoformat(),
-    }
-    return json.dumps(message).encode()
+    # The columns that are not in the message, like outbox_id, are ignored.
+    event = StatusEvent.model_validate(
+        {**row, "event_ts": event_ts.replace(tzinfo=UTC)}
+    )
+    return event.model_dump_json().encode()
 
 
 def write_checkpoint(engine: Engine, checkpoint: Table, outbox_id: int) -> None:
@@ -168,7 +162,10 @@ def read_batch(
 
 
 def publish_batch(
-    publisher: PublisherClient, topic: str, rows: Sequence[RowMapping]
+    publisher: PublisherClient,
+    topic: str,
+    rows: Sequence[RowMapping],
+    settings: PublisherSettings,
 ) -> int:
     """Publishes the rows and waits until Pub/Sub has stored every message.
 
@@ -176,6 +173,7 @@ def publish_batch(
         publisher: The publisher client.
         topic: The full name of the topic.
         rows: The outbox rows to publish.
+        settings: The percentage of duplicates and the timeout of a message.
 
     Returns:
         The number of messages sent, simulated duplicates included.
@@ -183,15 +181,16 @@ def publish_batch(
     Raises:
         IngestionError: If Pub/Sub refuses a message or does not answer in time.
     """
+    duplicate_pct = settings.rop_publisher_duplicate_pct
     messages = [
         build_message(row)
         for row in rows
-        for _ in range(2 if is_duplicated(row["event_cd"]) else 1)
+        for _ in range(2 if is_duplicated(row["event_cd"], duplicate_pct) else 1)
     ]
     try:
         futures = [publisher.publish(topic, message) for message in messages]
         for future in futures:
-            future.result(timeout=PUBLISH_TIMEOUT_S)
+            future.result(timeout=settings.rop_publisher_timeout_s)
     except (GoogleAPIError, TimeoutError) as exc:
         raise IngestionError(f"Publication to {topic} failed: {exc!r}") from exc
     return len(messages)
@@ -242,7 +241,7 @@ def run(settings: PublisherSettings, engine: Engine) -> None:
             if not rows:
                 wait_for_insert(listener, settings.rop_publisher_poll_s)
                 continue
-            sent = publish_batch(publisher, topic, rows)
+            sent = publish_batch(publisher, topic, rows, settings)
             last_id = int(rows[-1]["outbox_id"])
             write_checkpoint(engine, checkpoint, last_id)
             logger.info(
