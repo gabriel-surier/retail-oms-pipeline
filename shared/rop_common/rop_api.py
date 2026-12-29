@@ -10,6 +10,7 @@ that belongs to its own table. This module holds what the four flows share.
 """
 
 import logging
+import os
 from collections.abc import Iterable, Sequence
 from datetime import datetime, time
 from typing import Annotated, Final
@@ -42,13 +43,44 @@ class ExtractionError(IngestionError):
     """Raised when the API cannot be called, or sends a code or a window we reject."""
 
 
+def ask_bound(name: str, timezone: ZoneInfo) -> datetime:
+    """Asks a bound of the DELTA window in the terminal, for a run without the DAG.
+
+    Example: '2026-12-29 10:00' gives 2026-12-29 10:00+01:00 with Europe/Paris.
+
+    Args:
+        name: The environment variable to fill, ROP_WINDOW_START or ROP_WINDOW_END.
+        timezone: The time zone of an answer that has none.
+
+    Returns:
+        The bound, with a time zone.
+
+    Raises:
+        ExtractionError: If there is no terminal, or the answer is not a date.
+    """
+    try:
+        answer = input(f"{name} ({timezone.key}, YYYY-MM-DD HH:MM): ").strip()
+    except EOFError as exc:
+        # A container has no terminal: the DAG must give the window.
+        raise ExtractionError(f"Mode DELTA needs {name}") from exc
+    try:
+        bound = datetime.fromisoformat(answer)
+    except ValueError as exc:
+        raise ExtractionError(f"{name}: {answer!r} is not a date") from exc
+    if bound.tzinfo is None:
+        bound = bound.replace(tzinfo=timezone)
+    # The next workflows of the same run read it here, so it is asked only once.
+    os.environ[name] = bound.isoformat()
+    return bound
+
+
 def build_requests(
     oms: OmsSettings, api: ApiSettings, now: datetime
 ) -> list[tuple[str, dict[str, str]]]:
     """Builds the API calls of the run from the load mode.
 
     INIT reads the history up to yesterday, then today up to now. DELTA reads the
-    window given by the DAG.
+    window given by the DAG, or asks for it when the flow is run by hand.
     Example: INIT at 2026-12-02 10:00 Paris gives /oms/events?start_date=2026-01-01
     then the window from 2026-12-02 00:00+01:00 to now.
 
@@ -63,8 +95,8 @@ def build_requests(
     Raises:
         ExtractionError: If the DELTA window is missing, or has no time zone.
     """
+    paris = ZoneInfo(oms.rop_timezone)
     if oms.rop_load_mod == api.rop_init_mode:
-        paris = ZoneInfo(oms.rop_timezone)
         today = datetime.combine(now.astimezone(paris).date(), time.min, tzinfo=paris)
         return [
             (api.rop_events_path, {"start_date": oms.rop_init_date.isoformat()}),
@@ -73,9 +105,8 @@ def build_requests(
                 {"start_ts": today.isoformat(), "end_ts": now.isoformat()},
             ),
         ]
-    start, end = api.rop_window_start, api.rop_window_end
-    if start is None or end is None:
-        raise ExtractionError("Mode DELTA needs ROP_WINDOW_START and ROP_WINDOW_END")
+    start = api.rop_window_start or ask_bound("ROP_WINDOW_START", paris)
+    end = api.rop_window_end or ask_bound("ROP_WINDOW_END", paris)
     if start.tzinfo is None or end.tzinfo is None:
         raise ExtractionError("ROP_WINDOW_START and ROP_WINDOW_END need a time zone")
     return [
