@@ -8,7 +8,9 @@
 One Parquet file per table is written to gs://<bucket>/<PREFIX>/<table>.parquet and
 replaced at every run, so a rerun gives the same files. The mode is ROP_LOAD_MOD,
 like in the API ERP flow: INIT writes every row of the tables, any other value is
-DELTA and writes the rows with an updated_ts from J-ROP_DELTA_DAYS to J-1.
+DELTA and writes the rows with an updated_ts from J-ROP_DELTA_DAYS to J-1. The outbox
+is insert only and has no updated_ts: its window is on event_ts. It is the source of
+raw.status_event_history.
 Every row carries tec_load_ts, the extraction date in UTC, the same for all the tables
 of a run. The later load into BigQuery raw reads these files.
 The Parquet schema is explicit, so an empty window still gives a valid file with
@@ -46,6 +48,8 @@ FLOW_NAME: Final[str] = "erp_gcp_extractToGCS"
 PREFIX: Final[str] = "rop_fl003_0100_erp_gcp_extractToGCS/raw"
 SCHEMA_NAME: Final[str] = "oms."
 WINDOW_COLUMN: Final[str] = "updated_ts"
+# Tables without updated_ts, with the column that carries their window.
+WINDOW_COLUMNS: Final[dict[str, str]] = {"oms.outbox": "event_ts"}
 LOAD_COLUMN: Final[str] = "tec_load_ts"
 # Value of ROP_LOAD_MOD that extracts every row, any other value is DELTA.
 INIT_MODE: Final[str] = "INIT"
@@ -112,6 +116,17 @@ SCHEMAS: Final[dict[str, pa.Schema]] = {
             ("deleted_ts", TS),
         ]
     ),
+    "oms.outbox": pa.schema(
+        [
+            ("outbox_id", pa.int64()),
+            ("event_id", pa.int64()),
+            ("event_cd", pa.string()),
+            ("order_id", pa.int32()),
+            ("customer_id", pa.int32()),
+            ("status_cd", pa.string()),
+            ("event_ts", TS),
+        ]
+    ),
 }
 
 
@@ -175,8 +190,8 @@ def select_rows(
         engine: The SQLAlchemy engine bound to the OLTP database.
         table_name: The table as schema.table, for example 'oms.customer'.
         columns: The columns to read, in the order of the Parquet file.
-        window: The start (included) and the end (excluded) of updated_ts, or None
-            to read every row.
+        window: The start (included) and the end (excluded) of the window column of
+            the table, or None to read every row.
 
     Returns:
         One dict per row, keyed by column name.
@@ -190,8 +205,8 @@ def select_rows(
         raise IngestionError(f"Columns missing in table {table.fullname}: {missing}")
     statement = select(*(table.c[name] for name in columns))
     if window is not None:
-        updated_ts = table.c[WINDOW_COLUMN]
-        statement = statement.where(updated_ts >= window[0], updated_ts < window[1])
+        window_ts = table.c[WINDOW_COLUMNS.get(table_name, WINDOW_COLUMN)]
+        statement = statement.where(window_ts >= window[0], window_ts < window[1])
     with engine.connect() as connection:
         return [dict(row) for row in connection.execute(statement).mappings()]
 
@@ -291,8 +306,8 @@ def extract_table(
         engine: The SQLAlchemy engine bound to the OLTP database.
         bucket: The target bucket.
         table_name: The table as schema.table, a key of SCHEMAS.
-        window: The start (included) and the end (excluded) of updated_ts, or None
-            to extract every row.
+        window: The start (included) and the end (excluded) of the window column of
+            the table, or None to extract every row.
         load_ts: The extraction date in UTC, written in tec_load_ts on every row.
 
     Returns:
