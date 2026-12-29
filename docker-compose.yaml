@@ -93,6 +93,23 @@ services:
     networks:
       - db-net
 
+  # --- Beam stream (flow 5): permanent service, started by name only ---
+  rop-stream:
+    image: retail-oms-etl:${IMAGE_TAG:-dev}
+    container_name: rop-stream
+    profiles: ["streaming"]
+    command: ["python", "-m", "etl.rop_fl005_psu_bq"]
+    init: true
+    restart: unless-stopped
+    env_file:
+      - ${ENV_DOCKER_FILE:-.env_docker}
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/sa-stream.json
+    volumes:
+      - /srv/secrets/sa-stream.json:/run/secrets/sa-stream.json:ro
+    networks:
+      - db-net
+
   airflow-init:
     hostname: airflow-init
     build:
