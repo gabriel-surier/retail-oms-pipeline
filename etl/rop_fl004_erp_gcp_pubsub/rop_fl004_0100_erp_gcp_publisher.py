@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 from zlib import crc32
+from zoneinfo import ZoneInfo
 
 import psycopg
 from google.api_core.exceptions import GoogleAPIError
@@ -45,6 +46,7 @@ LISTEN_STATEMENT: Final[str] = "LISTEN outbox_inserted"
 # Percentage of the events published twice, to simulate at-least-once delivery.
 DUPLICATE_PCT: Final[int] = 1
 PUBLISH_TIMEOUT_S: Final[float] = 60.0
+PARIS: Final[ZoneInfo] = ZoneInfo("Europe/Paris")
 
 
 def open_publisher() -> PublisherClient:
@@ -109,7 +111,8 @@ def write_checkpoint(engine: Engine, checkpoint: Table, outbox_id: int) -> None:
         checkpoint: The reflected ops.publish_checkpoint table.
         outbox_id: The last outbox_id of the batch.
     """
-    load_ts = datetime.now(UTC).replace(tzinfo=None)
+    # Paris time, like ops.ts_log_dataform: for reading only.
+    load_ts = datetime.now(PARIS).replace(tzinfo=None)
     with engine.begin() as connection:
         connection.execute(
             insert(checkpoint).values(last_outbox_id=outbox_id, tec_load_ts=load_ts)

@@ -104,7 +104,7 @@ tec_load_ts timestamp,
 CONSTRAINT publish_checkpoint_PK PRIMARY KEY (last_outbox_id)
 );
 COMMENT ON COLUMN ops.publish_checkpoint.last_outbox_id IS 'Last outbox_id published by the batch. One row per published batch, insert only: the publisher restarts from the highest value.';
-COMMENT ON COLUMN ops.publish_checkpoint.tec_load_ts IS 'Technical date of publication of the batch, set by the Python code.';
+COMMENT ON COLUMN ops.publish_checkpoint.tec_load_ts IS 'Technical date of publication of the batch, in Paris time, set by the Python code.';
 
 
 /****************************************************
