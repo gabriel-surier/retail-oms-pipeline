@@ -20,6 +20,8 @@ strict = true
 disallow_any_explicit = false
 warn_unused_ignores = true
 warn_redundant_casts = true
+# Beam publishes types, but its transforms are not annotated.
+untyped_calls_exclude = ["apache_beam"]
 exclude = ["venv/", "\\.venv/", "sandbox/"]
 
 [[tool.mypy.overrides]]
