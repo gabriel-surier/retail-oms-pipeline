@@ -115,5 +115,5 @@ deploy-prod:
 	@docker run --rm --init --network db-net postgres:16-alpine \
 	   sh -c 'for i in $$(seq 1 30); do pg_isready -h $(PROD_DB_HOST) -p $(PROD_DB_PORT) && exit 0; sleep 2; done; exit 1' \
 	   || (echo "Prod DB KO ($(PROD_DB_HOST):$(PROD_DB_PORT)): deploy aborted"; exit 1)
-	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build --no-deps rop-api
+	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build --no-deps rop-api rop-publisher
 	docker exec airflow-scheduler airflow variables set ROP_ETL_IMAGE retail-oms-etl:$(IMAGE_TAG)
