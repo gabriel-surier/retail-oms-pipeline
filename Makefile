@@ -36,6 +36,7 @@ up: check-docker-gid network
 rebuild: network
 	docker compose --env-file $(ENV_FILE) up --build -d
 	docker compose up etl-rop --build -d
+	docker compose --env-file $(ENV_FILE) up -d rop-publisher
 
 # --- Build database for the first time ---
 build-oms-pg:
@@ -100,7 +101,7 @@ deploy-dev: network
 	@test -n "$(IMAGE_TAG)" || (echo "IMAGE_TAG empty: git rev-parse failed"; exit 1)
 	@test -z "$$(git status --porcelain)" || (echo "Uncommitted changes: commit first"; exit 1)
 	docker compose --env-file $(ENV_DOCKER_FILE) --profile build-only build etl-rop
-	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build rop-api
+	docker compose --env-file $(ENV_DOCKER_FILE) up -d --build rop-api rop-publisher
 	docker exec airflow-scheduler airflow variables set ROP_ETL_IMAGE retail-oms-etl:$(IMAGE_TAG)
 
 # --- Image tag = short SHA of the HEAD commit, no manual tag. Only for deploy-dev and deploy-prod. ---
