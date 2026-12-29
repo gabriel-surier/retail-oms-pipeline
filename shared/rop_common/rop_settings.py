@@ -68,6 +68,17 @@ class DataformAuditSettings(RopSettings):
     rop_dataform_invocation: str
 
 
+class PublisherSettings(RopSettings):
+    """Pub/Sub topic of the status events and rhythm of the publisher."""
+
+    rop_gcp_project: str
+    rop_pubsub_topic: str = "rop-orders-events"
+    # Seconds between two reads of the outbox when no notification arrives.
+    rop_publisher_poll_s: float = 2.0
+    # Rows published, then recorded in ops.publish_checkpoint, in one batch.
+    rop_publisher_batch_size: int = 500
+
+
 class OmsSettings(RopSettings):
     """Parameters of the oms simulation, not used by the ERP ingestion."""
 

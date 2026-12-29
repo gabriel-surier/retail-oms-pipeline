@@ -9,3 +9,4 @@ google-cloud-storage==3.17.1
 pyarrow==25.0.1
 google-cloud-dataform==0.11.8
 google-cloud-bigquery==3.46.2
+google-cloud-pubsub==2.43.0
