@@ -25,6 +25,7 @@ from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import Context, Param, Variable
 from airflow.sdk.definitions.param import ParamsDict
+from airflow.sdk.log import mask_secret
 from docker.types import Mount
 
 logger = logging.getLogger(__name__)
@@ -59,12 +60,25 @@ VARIABLE_KEYS = {
     "ROP_POSTGRES_DRIVER": "postgresql+psycopg",
     "ROP_GCS_BUCKET": "demo-oms-bucket",
     "ROP_GCP_PROJECT": "develop-retail-oms",
+    "ROP_RAW_STATUS_EVENT_TABLE": "raw.raw_status_event",
     "ROP_DATAFORM_REPOSITORY": (
         "projects/develop-retail-oms/locations/europe-west9/repositories/dev-oms-dataform"
     ),
     "ROP_DATAFORM_GIT_COMMITISH": "main",
     "ROP_DATAFORM_DELAY": "30",
     "ROP_DATAFORM_TIMEOUT": "3600",
+}
+
+# Read by this DAG only, never passed to the container, with the default used by the
+# DAG, empty for a mandatory variable. Only for the log.
+GLOBAL_KEYS = {
+    "ROP_ETL_IMAGE": "",
+    "ROP_ETL_NETWORK": "",
+    "ROP_GCS_KEY_HOST_PATH": "",
+    "ROP_GCS_KEY_CONTAINER_PATH": "",
+    "ROP_AIRFLOW_KEY_HOST_PATH": "",
+    "ROP_AIRFLOW_KEY_CONTAINER_PATH": "",
+    "ROP_FL003_SCHEDULE": "0 2 * * *",
 }
 
 # Every key of VARIABLE_KEYS becomes a templated container variable. The load mode
@@ -116,6 +130,18 @@ class DataformDockerOperator(DockerOperator):  # pylint: disable=too-many-ancest
             raise
 
 
+def is_secret(key: str) -> bool:
+    """Tell from its name if a variable holds a secret.
+
+    Args:
+        key: Name of the variable.
+
+    Returns:
+        True for a password, a secret or a token.
+    """
+    return any(word in key for word in ("PASSWORD", "SECRET", "TOKEN"))
+
+
 def resolve(key: str) -> tuple[str, str]:
     """Resolve a key from Airflow Variable, then environment, then default.
 
@@ -134,6 +160,9 @@ def resolve(key: str) -> tuple[str, str]:
         return value, "airflow_variable"
     value = os.getenv(key)
     if value is not None:
+        if is_secret(key):
+            # Airflow masks its own Variables, not the values of the environment.
+            mask_secret(value)
         return value, "env"
     return VARIABLE_KEYS[key], "default"
 
@@ -150,19 +179,34 @@ def resolve_value(key: str) -> str:
     return resolve(key)[0]
 
 
-def log_and_resolve_variables() -> None:
-    """Log each resolved variable with its source.
+def log_variable(key: str, value: str, source: str) -> None:
+    """Log the value and the source of a variable, ****** for a secret.
 
-    Values from Airflow Variables or defaults are logged (masked by
-    Airflow when the key name is sensitive). Any value coming from the
-    environment (.env) is hidden and triggers a warning.
+    Args:
+        key: Name of the variable.
+        value: Its value.
+        source: "airflow_variable", "env" or "default".
     """
-    for key in VARIABLE_KEYS:
-        value, source = resolve(key)
-        if source == "env":
-            logger.warning("%s loaded from .env (value hidden)", key)
+    shown = "******" if is_secret(key) else value
+    # A value of the .env is a warning: it should be an Airflow Variable.
+    level = logging.WARNING if source == "env" else logging.INFO
+    logger.log(level, "%s=%s (source=%s)", key, shown, source)
+
+
+def log_and_resolve_variables() -> None:
+    """Log the variables read by this DAG, then those passed to the container."""
+    logger.info("************LOG GLOBAL ENV**************")
+    for key, fallback in GLOBAL_KEYS.items():
+        value = Variable.get(key, default=None)
+        if value is None:
+            log_variable(key, fallback, "default")
         else:
-            logger.info("%s=%s (source=%s)", key, value, source)
+            log_variable(key, value, "airflow_variable")
+    logger.info("************END GLOBAL LOG**************")
+    logger.info("************LOG WORKFLOW ENV************")
+    for key in VARIABLE_KEYS:
+        log_variable(key, *resolve(key))
+    logger.info("************END LOG WORKFLOW************")
 
 
 with DAG(
