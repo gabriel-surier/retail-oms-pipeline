@@ -10,7 +10,7 @@ replaced at every run, so a rerun gives the same files. The mode is ROP_LOAD_MOD
 like in the API ERP flow: INIT writes every row of the tables, any other value is
 DELTA and writes the rows with an updated_ts from J-ROP_DELTA_DAYS to J-1. The outbox
 is insert only and has no updated_ts: its window is on event_ts. It is the source of
-raw.status_event_history.
+raw.raw_outbox.
 Every row carries tec_load_ts, the extraction date in UTC, the same for all the tables
 of a run. The later load into BigQuery raw reads these files.
 The Parquet schema is explicit, so an empty window still gives a valid file with
@@ -40,7 +40,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from shared.rop_common.rop_db import build_engine, reflect_table
 from shared.rop_common.rop_errors import IngestionError
 from shared.rop_common.rop_logging import configure_logging
-from shared.rop_common.rop_settings import DatabaseSettings, GcsSettings, OmsSettings
+from shared.rop_common.rop_settings import (
+    INIT_MODE,
+    DatabaseSettings,
+    GcsSettings,
+    OmsSettings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +56,6 @@ WINDOW_COLUMN: Final[str] = "updated_ts"
 # Tables without updated_ts, with the column that carries their window.
 WINDOW_COLUMNS: Final[dict[str, str]] = {"oms.outbox": "event_ts"}
 LOAD_COLUMN: Final[str] = "tec_load_ts"
-# Value of ROP_LOAD_MOD that extracts every row, any other value is DELTA.
-INIT_MODE: Final[str] = "INIT"
 # ASSUMPTION: oms timestamps are naive UTC, so the files carry them as UTC timestamps.
 TS: Final[pa.DataType] = pa.timestamp("us", tz="UTC")
 # Columns read from the oms tables, extract_table adds tec_load_ts to each file.
