@@ -15,15 +15,26 @@ from shared.rop_common.rop_settings import (
     PROJECT_ROOT,
     ApiSettings,
     DatabaseSettings,
+    DataformRunSettings,
+    GcsSettings,
     OmsSettings,
     RopSettings,
+    StreamSettings,
 )
 
 DAGS_DIR: Final[Path] = PROJECT_ROOT / "orchestration" / "dags"
 # Each DAG with the settings groups its container needs.
 DAG_SETTINGS: Final[dict[str, tuple[type[RopSettings], ...]]] = {
-    "rop_fl001_0000_csv_erp_main.py": (DatabaseSettings, OmsSettings),
+    "rop_fl001_0000_csv_erp_main.py": (DatabaseSettings,),
     "rop_fl002_0000_api_erp_main.py": (DatabaseSettings, OmsSettings, ApiSettings),
+    # DataformAuditSettings is not here: its invocation comes from the run task (XCom).
+    "rop_fl003_0000_erp_gcp_main.py": (
+        DatabaseSettings,
+        OmsSettings,
+        GcsSettings,
+        DataformRunSettings,
+        StreamSettings,
+    ),
 }
 
 

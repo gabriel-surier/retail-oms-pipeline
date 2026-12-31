@@ -7,17 +7,23 @@
 
 from datetime import date, datetime
 from pathlib import Path
-from typing import Final
+from typing import Annotated, Final
 
+from pydantic import StringConstraints
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parent.parent.parent
+# Value of ROP_LOAD_MOD that loads the whole history, any other value is DELTA.
+INIT_MODE: Final[str] = "INIT"
 
 
 class RopSettings(BaseSettings):
     """Base of the settings groups: one .env file, keys of other groups ignored."""
 
-    model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
+    # hide_input_in_errors: a validation error never prints a password in the log.
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env", extra="ignore", hide_input_in_errors=True
+    )
 
 
 class FileSettings(RopSettings):
@@ -95,7 +101,10 @@ class StreamSettings(RopSettings):
 class OmsSettings(RopSettings):
     """Parameters of the oms simulation, not used by the ERP ingestion."""
 
-    rop_load_mod: str
+    # Upper case for every flow, so 'init' is not taken for a DELTA.
+    rop_load_mod: Annotated[
+        str, StringConstraints(strip_whitespace=True, to_upper=True)
+    ]
     rop_delta_days: int
     rop_init_date: date
     rop_seed: int
@@ -122,8 +131,6 @@ class ApiSettings(RopSettings):
     rop_api_url: str
     rop_events_path: str
     rop_window_path: str
-    # Value of ROP_LOAD_MOD that runs the full history, then today.
-    rop_init_mode: str
     rop_api_timeout_s: float = 120.0
     # Both bounds are ISO 8601 with a time zone, set from the Airflow data interval.
     rop_window_start: datetime | None = None

@@ -25,7 +25,7 @@ from sqlalchemy.dialects.postgresql import insert
 from shared.generator.rop_generator import LineChanged, OrderCreated, StatusChanged
 from shared.rop_common.rop_db import to_records
 from shared.rop_common.rop_errors import IngestionError
-from shared.rop_common.rop_settings import ApiSettings, OmsSettings
+from shared.rop_common.rop_settings import INIT_MODE, ApiSettings, OmsSettings
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +96,7 @@ def build_requests(
         ExtractionError: If the DELTA window is missing, or has no time zone.
     """
     paris = ZoneInfo(oms.rop_timezone)
-    if oms.rop_load_mod == api.rop_init_mode:
+    if oms.rop_load_mod == INIT_MODE:
         today = datetime.combine(now.astimezone(paris).date(), time.min, tzinfo=paris)
         return [
             (api.rop_events_path, {"start_date": oms.rop_init_date.isoformat()}),

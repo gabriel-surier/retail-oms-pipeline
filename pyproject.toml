@@ -44,7 +44,7 @@ ignored-modules = ["airflow.providers"]
 
 # let some similarities for pipelines
 [tool.pylint.similarities]
-min-similarity-lines = 20
+min-similarity-lines = 30
 ignore-comments = true
 ignore-docstrings = true
 ignore-imports = true

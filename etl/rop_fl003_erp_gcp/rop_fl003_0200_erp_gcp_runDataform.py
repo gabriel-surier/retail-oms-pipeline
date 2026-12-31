@@ -6,11 +6,13 @@
 
 @Description :
 The Dataform repository (ROP_DATAFORM_REPOSITORY) is compiled from one Git branch
-(ROP_DATAFORM_GIT_COMMITISH). Only gcs_bucket and gcs_prefix are overridden: the
-place of the Parquet files written by 0100. Every action runs, under the service
-account of Dataform. The invocation is polled every ROP_DATAFORM_DELAY seconds, for
-ROP_DATAFORM_TIMEOUT seconds at most. Its full name is the last line written on
-stdout, so the DAG can pass it to the audit (0300). Google reads the credentials.
+(ROP_DATAFORM_GIT_COMMITISH). Its variables are overridden: gcs_bucket and gcs_prefix,
+the place of the Parquet files written by 0100, the load mode and the init date, the
+same as the extract, and the table written by Beam, which depends on the environment.
+Every action runs, under the service account of Dataform. The invocation is polled every
+ROP_DATAFORM_DELAY seconds, for ROP_DATAFORM_TIMEOUT seconds at most. Its full name is
+the last line written on stdout, so the DAG can pass it to the audit (0300). Google
+reads the credentials.
 """
 
 # pylint: disable=invalid-name
@@ -32,7 +34,13 @@ from pydantic import ValidationError
 from etl.rop_fl003_erp_gcp.rop_fl003_0100_erp_gcp_extractToGCS import PREFIX
 from shared.rop_common.rop_errors import IngestionError
 from shared.rop_common.rop_logging import configure_logging
-from shared.rop_common.rop_settings import DataformRunSettings, GcsSettings
+from shared.rop_common.rop_settings import (
+    INIT_MODE,
+    DataformRunSettings,
+    GcsSettings,
+    OmsSettings,
+    StreamSettings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,18 +90,40 @@ def open_client() -> dataform_v1.DataformClient:
         ) from exc
 
 
-def compile_repository(
-    client: dataform_v1.DataformClient, settings: DataformRunSettings, bucket: str
-) -> str:
-    """Compiles the Git branch of the repository with the location of the extracts.
+def build_variables() -> dict[str, str]:
+    """Builds the Dataform variables from the settings of the run.
 
-    Example: bucket 'demo-oms-bucket' gives gcs_bucket=demo-oms-bucket and
-    gcs_prefix=rop_fl003_0100_erp_gcp_extractToGCS/raw to the SQLX files.
+    Example: ROP_RAW_STATUS_EVENT_TABLE=raw.raw_status_event_dev gives
+    raw_status_event_table=raw_status_event_dev, without the dataset.
+
+    Returns:
+        The variables that replace those of workflow_settings.yaml.
+    """
+    oms = OmsSettings()
+    event_table = StreamSettings().rop_raw_status_event_table
+    return {
+        "gcs_bucket": GcsSettings().rop_gcs_bucket,
+        "gcs_prefix": PREFIX,
+        # Any other value is DELTA, like in 0100: Dataform refuses an unknown mode.
+        "rop_load_mod": INIT_MODE if oms.rop_load_mod == INIT_MODE else "DELTA",
+        "rop_init_date_dataform": oms.rop_init_date.isoformat(),
+        "raw_status_event_table": event_table.removeprefix("raw."),
+    }
+
+
+def compile_repository(
+    client: dataform_v1.DataformClient,
+    settings: DataformRunSettings,
+    variables: dict[str, str],
+) -> str:
+    """Compiles the Git branch of the repository with the variables of the run.
+
+    Example: {"rop_load_mod": "INIT"} replaces the value of workflow_settings.yaml.
 
     Args:
         client: The Dataform client.
         settings: The repository and the branch to compile.
-        bucket: The Cloud Storage bucket of the Parquet files.
+        variables: The Dataform variables to override.
 
     Returns:
         The full name of the compilation result.
@@ -102,10 +132,10 @@ def compile_repository(
         IngestionError: If the call fails or the SQLX files do not compile.
     """
     compilation = dataform_v1.CompilationResult(
-        git_commitish=settings.rop_dataform_git_commitish,
-        code_compilation_config=dataform_v1.CodeCompilationConfig(
-            vars={"gcs_bucket": bucket, "gcs_prefix": PREFIX}
-        ),
+        {
+            "git_commitish": settings.rop_dataform_git_commitish,
+            "code_compilation_config": {"vars": variables},
+        }
     )
     with google_call("Dataform compilation"):
         result = client.create_compilation_result(
@@ -137,10 +167,12 @@ def start_invocation(
         IngestionError: If the call fails.
     """
     invocation = dataform_v1.WorkflowInvocation(
-        compilation_result=compilation_name,
-        invocation_config=dataform_v1.InvocationConfig(
-            service_account=settings.rop_dataform_service_account
-        ),
+        {
+            "compilation_result": compilation_name,
+            "invocation_config": {
+                "service_account": settings.rop_dataform_service_account
+            },
+        }
     )
     with google_call("Dataform invocation"):
         created = client.create_workflow_invocation(
@@ -201,9 +233,7 @@ def run() -> tuple[int, str]:
     try:
         settings = DataformRunSettings()
         client = open_client()
-        compilation_name = compile_repository(
-            client, settings, GcsSettings().rop_gcs_bucket
-        )
+        compilation_name = compile_repository(client, settings, build_variables())
         invocation_name = start_invocation(client, settings, compilation_name)
         state = wait_for_end(
             client,

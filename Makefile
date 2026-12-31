@@ -37,6 +37,7 @@ rebuild: network
 	docker compose --env-file $(ENV_FILE) up --build -d
 	docker compose up etl-rop --build -d
 	docker compose --env-file $(ENV_FILE) up -d rop-publisher rop-stream
+	docker exec airflow-scheduler airflow variables set ROP_ETL_IMAGE retail-oms-etl:dev
 
 # --- Build database for the first time ---
 build-oms-pg:
